@@ -29,6 +29,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -63,9 +64,16 @@ fun SleepTheme(content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = darkColorScheme(
         primary = Color(0xFF8FB4FF),
         background = Color(0xFF101418),
+        onBackground = Color(0xFFE6EAF0),
         surface = Color(0xFF101418),
+        onSurface = Color(0xFFE6EAF0),
         surfaceVariant = Color(0xFF1B2230),
-    ), content = content)
+        onSurfaceVariant = Color(0xFFE6EAF0),
+    )) {
+        // Surface sets the default text color; without it Text falls back to black
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background,
+            contentColor = MaterialTheme.colorScheme.onBackground) { content() }
+    }
 }
 
 class MainActivity : ComponentActivity() {
@@ -179,7 +187,7 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun Section(title: String, body: @Composable () -> Unit) {
-        Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color(0xFF1B2230))) {
+        Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color(0xFF1B2230), contentColor = Color(0xFFE6EAF0))) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(title, fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
                 body()
@@ -215,6 +223,7 @@ class MainActivity : ComponentActivity() {
             }
             Permissions()
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (pr.token.isNotBlank()) TextButton(onClick = done) { Text("Cancel") }
                 OutlinedButton(onClick = {
                     val e = Event("snooze-test", Instant.now().plusSeconds(10), true, "Wake up", "Test alarm", App.CH_ALARM)
                     Scheduler.schedule(this@MainActivity, getSystemService(android.app.AlarmManager::class.java), e)
