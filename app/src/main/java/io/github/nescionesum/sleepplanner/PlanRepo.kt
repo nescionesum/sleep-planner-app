@@ -17,7 +17,8 @@ object PlanRepo {
     fun refresh(ctx: Context, fresh: Boolean = false): String? {
         val prefs = Prefs(ctx)
         val err = try {
-            val url = URL(prefs.serverUrl + "/plan.json" + if (fresh) "?fresh=1" else "")
+            val url = URL(prefs.serverUrl + "/plan.json?wake_lead=" + prefs.wakeLeadMin +
+                if (fresh) "&fresh=1" else "")
             val c = url.openConnection() as HttpURLConnection
             c.connectTimeout = 8_000
             c.readTimeout = 180_000

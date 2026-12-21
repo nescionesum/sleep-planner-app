@@ -88,6 +88,7 @@ object Timeline {
             p.color = Palette.DIM
             p.textAlign = Paint.Align.LEFT
             c.drawText("now", 0f, y, p)
+            val nowRight = p.measureText("now") + 6f * density
             var t = now.atZone(zone).truncatedTo(ChronoUnit.HOURS)
             while (t.hour % 6 != 0 || !t.toInstant().isAfter(now.plusSeconds(1800))) t = t.plusHours(1)
             val endI = now.plus(HOURS, ChronoUnit.HOURS)
@@ -95,6 +96,8 @@ object Timeline {
                 val x = (t.toInstant().toEpochMilli() - now.toEpochMilli()).toFloat() /
                     (endI.toEpochMilli() - now.toEpochMilli()) * w
                 val label = when (t.hour) { 0 -> "12a"; 6 -> "6a"; 12 -> "12p"; else -> "6p" }
+                val half = p.measureText(label) / 2
+                if (x - half < nowRight || x + half > w) { t = t.plusHours(6); continue }
                 p.color = 0x55FFFFFF
                 c.drawRect(x - 0.5f * density, top + barH + 1 * density, x + 0.5f * density, top + barH + 4 * density, p)
                 p.color = Palette.DIM

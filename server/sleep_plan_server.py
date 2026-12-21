@@ -10,6 +10,7 @@ Token lives in ~/.hermes/sleep-plan/token (created on first start, 0600).
 Bind address/port via SLEEP_PLAN_BIND / SLEEP_PLAN_PORT (default 0.0.0.0:8010).
 """
 import hmac
+import json
 import os
 import secrets
 import subprocess
@@ -50,14 +51,25 @@ def age_s():
         return 1e9
 
 
-def rebuild(force):
+def plan_lead():
+    try:
+        with open(PLAN) as f:
+            return json.load(f).get("wake_lead_min")
+    except Exception:
+        return None
+
+
+def rebuild(force, lead):
     with _lock:
-        if not force and age_s() < MAX_AGE_S:
-            return None
-        if force and time.time() - _last_build[0] < FRESH_MIN_S:
-            return None
+        changed = lead is not None and plan_lead() != lead
+        if not changed:
+            if not force and age_s() < MAX_AGE_S:
+                return None
+            if force and time.time() - _last_build[0] < FRESH_MIN_S:
+                return None
         _last_build[0] = time.time()
-        r = subprocess.run([sys.executable, EXPORTER], capture_output=True, text=True, timeout=600)
+        cmd = [sys.executable, EXPORTER] + (["--wake-lead", str(lead)] if lead else [])
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
         return None if r.returncode == 0 else (r.stderr or r.stdout)[-400:]
 
 
@@ -85,8 +97,13 @@ class H(BaseHTTPRequestHandler):
         auth = self.headers.get("Authorization", "")
         if not hmac.compare_digest(auth.encode(), f"Bearer {TOKEN}".encode()):
             return self.send(401, "unauthorized")
-        fresh = parse_qs(u.query).get("fresh") == ["1"]
-        err = rebuild(fresh)
+        q = parse_qs(u.query)
+        fresh = q.get("fresh") == ["1"]
+        try:
+            lead = max(15, min(240, int(q.get("wake_lead", [""])[0])))
+        except ValueError:
+            lead = None
+        err = rebuild(fresh, lead)
         if not os.path.exists(PLAN):
             return self.send(503, "plan not built: " + (err or "unknown"))
         with open(PLAN, "rb") as f:

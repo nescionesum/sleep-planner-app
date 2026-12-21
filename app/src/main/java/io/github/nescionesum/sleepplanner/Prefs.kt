@@ -33,6 +33,9 @@ class Prefs(ctx: Context) {
     var bedLeadMin: Int
         get() = p.getInt("bed_lead", 90)
         set(v) = p.edit().putInt("bed_lead", v.coerceIn(0, 240)).apply()
+    var wakeLeadMin: Int
+        get() = p.getInt("wake_lead", 90)
+        set(v) = p.edit().putInt("wake_lead", v.coerceIn(15, 240)).apply()
     var snoozeMin: Int
         get() = p.getInt("snooze", 9)
         set(v) = p.edit().putInt("snooze", v.coerceIn(1, 30)).apply()

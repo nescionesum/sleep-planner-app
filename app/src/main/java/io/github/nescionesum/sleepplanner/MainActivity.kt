@@ -467,13 +467,20 @@ class MainActivity : ComponentActivity() {
         var token by remember { mutableStateOf(pr.token) }
         var lead by remember { mutableStateOf(pr.bedLeadMin.toString()) }
         var snooze by remember { mutableStateOf(pr.snoozeMin.toString()) }
+        var wakeLead by remember { mutableStateOf(pr.wakeLeadMin.toString()) }
         var tested by remember { mutableStateOf(false) }
         fun save() {
             pr.serverUrl = url
             pr.token = token
             pr.bedLeadMin = lead.toIntOrNull() ?: 90
             pr.snoozeMin = snooze.toIntOrNull() ?: 9
+            val oldLead = pr.wakeLeadMin
+            pr.wakeLeadMin = wakeLead.toIntOrNull() ?: 90
             PlanRepo.cached(this@MainActivity)?.let { Scheduler.reschedule(this@MainActivity, it) }
+            if (pr.wakeLeadMin != oldLead) {
+                val app = applicationContext
+                Thread { PlanRepo.refresh(app, true) }.start()
+            }
             runCatching { ShiftWidget.updateAll(this@MainActivity) }
         }
         Column(
@@ -503,6 +510,8 @@ class MainActivity : ComponentActivity() {
                 Kicker("WAKE ALARM")
                 ToggleRow("Wake alarm", "Rings through Do Not Disturb", pr.alarmOn) { pr.alarmOn = it }
                 ToggleRow("Days with no fixed wake", "Days off and recovery days", pr.alarmFlexible) { pr.alarmFlexible = it }
+                NumberField("Wake before a shift, minutes (15 to 240)", wakeLead) { wakeLead = it }
+                Text("School days still wake at 7:00 AM if that is earlier.", color = Dim, fontSize = 12.sp)
                 NumberField("Snooze, minutes", snooze) { snooze = it }
                 Spacer(Modifier.height(6.dp))
                 Pill(if (tested) "Test alarm set, rings in 10 s" else "Test alarm in 10 s") {

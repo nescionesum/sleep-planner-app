@@ -25,6 +25,27 @@ OUT_FILE = os.path.join(OUT_DIR, "plan.json")
 DAYS_AHEAD = 7
 PRESHIFT_HORIZON_H = 36
 SCHEMA = 1
+WAKE_LEAD_MIN = 90  # wake this long before a shift; set from the app via --wake-lead
+
+
+def wake_for_day(wake_date, shift_dates, cal):
+    """preshift_sleep.wake_for_day with an adjustable lead instead of a fixed 1.5 h."""
+    cands = []
+    for s in shift_dates.get(str(wake_date), []):
+        pt = ps.parse_shift(s)
+        if not pt:
+            continue
+        st = datetime(wake_date.year, wake_date.month, wake_date.day, pt[0], 0, tzinfo=TZ)
+        cands.append((st - timedelta(minutes=WAKE_LEAD_MIN), f"shift {ps.fmt_t(st)}"))
+    if ps.school_day(wake_date, cal) and not ps.late_prev_day(wake_date, shift_dates):
+        cands.append((datetime.combine(wake_date, time(7, 0), tzinfo=TZ), "school"))
+    if cands:
+        cands.sort(key=lambda x: x[0])
+        return cands[0][0], cands[0][1], True
+    return None, "flexible", False
+
+
+ps.wake_for_day = wake_for_day  # compute_bedtime looks this up at call time
 
 
 def iso(d):
@@ -128,7 +149,7 @@ def post_night_sleep(now, rows, shift_dates, cal, wake_date):
     est = target + timedelta(hours=need_h, minutes=ps.FALL_ASLEEP_MIN)
     fixed_wake = None
     for st2, en2, s2 in spans(shift_dates):
-        cand = st2 - timedelta(hours=1.5)
+        cand = st2 - timedelta(minutes=WAKE_LEAD_MIN)
         if st2.date() == wake_date and cand > target and (fixed_wake is None or cand < fixed_wake[0]):
             fixed_wake = (cand, f"shift {ps.fmt_t(st2)}")
     if fixed_wake and fixed_wake[0] <= est:
@@ -225,6 +246,7 @@ def recovery(now, rows):
 
 def build(now, cache_file=None, bb_file=None):
     plan = {"schema": SCHEMA, "generated": iso(now), "tz": "America/New_York",
+            "wake_lead_min": WAKE_LEAD_MIN,
             "errors": [], "sleeps": [], "naps": [], "preshift": [], "shifts": []}
     try:
         shift_dates = ps.all_v_shift_dates()
@@ -299,7 +321,11 @@ def main():
     ap.add_argument("--stdout", action="store_true")
     ap.add_argument("--cache-file", help="read Garmin rows from this file (testing)")
     ap.add_argument("--bb-file", help="read Body Battery series from this file (testing)")
+    ap.add_argument("--wake-lead", type=int, help="minutes to wake before a shift (default 90)")
     a = ap.parse_args()
+    global WAKE_LEAD_MIN
+    if a.wake_lead:
+        WAKE_LEAD_MIN = max(15, min(240, a.wake_lead))
     now = datetime.fromisoformat(a.now).replace(tzinfo=TZ) if a.now else datetime.now(TZ)
     plan = build(now, a.cache_file, a.bb_file)
     text = json.dumps(plan, indent=1)
