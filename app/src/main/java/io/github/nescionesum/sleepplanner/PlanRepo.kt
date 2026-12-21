@@ -46,6 +46,7 @@ object PlanRepo {
         }
         prefs.lastError = err
         cached(ctx)?.let { Scheduler.reschedule(ctx, it) }
+        runCatching { ShiftWidget.updateAll(ctx) }
         return err
     }
 }

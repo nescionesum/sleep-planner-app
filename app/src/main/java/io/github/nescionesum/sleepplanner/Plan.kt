@@ -39,6 +39,15 @@ data class Preshift(
     val lines: List<String>, val syncStale: Boolean, val syncNudgeAt: Instant?,
 )
 
+data class DayPoint(val date: String, val sleepH: Double?, val hrv: Double?, val score: Double?)
+
+data class Recovery(
+    val debtH: Double?, val needH: Double?,
+    val lastSleepH: Double?, val lastScore: Int?, val lastScoreClass: String?,
+    val hrv: Double?, val hrvStatus: String?, val hrvBaseLo: Double?, val hrvBaseHi: Double?,
+    val rhr: Double?, val series: List<DayPoint>,
+)
+
 data class Plan(
     val generated: Instant?,
     val garminSync: Instant?,
@@ -49,6 +58,7 @@ data class Plan(
     val naps: List<Nap>,
     val preshift: List<Preshift>,
     val coverageEnd: String?,
+    val recovery: Recovery?,
 ) {
     companion object {
         fun parse(text: String): Plan {
@@ -95,6 +105,19 @@ data class Plan(
                         it.optBoolean("sync_stale"), it.time("sync_nudge_at"))
                 },
                 coverageEnd = o.str("coverage_end"),
+                recovery = o.optJSONObject("recovery")?.let { r ->
+                    Recovery(
+                        debtH = r.dbl("debt_h"), needH = r.dbl("need_h"),
+                        lastSleepH = r.dbl("last_sleep_h"), lastScore = r.dbl("last_score")?.toInt(),
+                        lastScoreClass = r.str("last_score_class"),
+                        hrv = r.dbl("hrv"), hrvStatus = r.str("hrv_status"),
+                        hrvBaseLo = r.dbl("hrv_base_lo"), hrvBaseHi = r.dbl("hrv_base_hi"),
+                        rhr = r.dbl("rhr"),
+                        series = r.objects("series").map {
+                            DayPoint(it.str("date") ?: "", it.dbl("sleep_h"), it.dbl("hrv"), it.dbl("score"))
+                        },
+                    )
+                },
             )
         }
     }
@@ -122,6 +145,16 @@ object Fmt {
     fun time(i: Instant?): String = i?.atZone(zone)?.format(t) ?: "?"
     fun dayTime(i: Instant?): String = i?.atZone(zone)?.format(dt) ?: "?"
     fun day(i: Instant?): String = i?.atZone(zone)?.format(d) ?: "?"
+    fun countdown(to: Instant, now: Instant = Instant.now()): String {
+        val m = java.time.Duration.between(now, to).toMinutes()
+        if (m <= 0) return "now"
+        val d = m / 1440; val h = (m % 1440) / 60; val mm = m % 60
+        return when {
+            d > 0 -> "in ${d}d ${h}h"
+            h > 0 -> "in ${h}h ${"%02d".format(mm)}m"
+            else -> "in ${mm}m"
+        }
+    }
     fun dur(h: Double?): String {
         if (h == null) return "?"
         val m = Math.round(Math.abs(h) * 60).toInt()

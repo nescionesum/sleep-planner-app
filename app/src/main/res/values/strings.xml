@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">Sleep Planner</string>
+    <string name="widget_desc">Next shift, bedtime, wake and caffeine cutoff with a 24-hour timeline</string>
 </resources>

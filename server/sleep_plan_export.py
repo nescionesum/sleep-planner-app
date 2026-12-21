@@ -186,6 +186,43 @@ def preshift(now, rows, sync_iso, shift_dates):
     return out
 
 
+def recovery(now, rows):
+    """Last night, 14-day debt, HRV vs Garmin baseline, 14-day series for sparklines."""
+    if not rows:
+        return None
+    end = now.date()
+    last = None
+    for i in range(0, 3):
+        r = rows.get(str(end - timedelta(days=i)))
+        if r and r.get("has_sleep"):
+            last = r
+            break
+    debt_h, debt_n = ps.debt14(rows, end)
+    need_h, _, _ = ps.needed_next(rows, end, debt_h)
+    series = []
+    for i in range(13, -1, -1):
+        d = str(end - timedelta(days=i))
+        r = rows.get(d) or {}
+        series.append({"date": d, "sleep_h": r.get("sleep_total_h"),
+                       "hrv": r.get("hrv_lastnight"), "score": r.get("score")})
+    out = {"debt_h": round(debt_h, 2), "debt_nights": debt_n,
+           "need_h": round(need_h, 2) if need_h else None, "series": series}
+    if last:
+        base = last.get("hrv_baseline") or []
+        out.update({
+            "last_date": last.get("date"),
+            "last_sleep_h": last.get("sleep_total_h"),
+            "last_score": last.get("score"),
+            "last_score_class": ps.score_class(last.get("score"), rows, end),
+            "hrv": last.get("hrv_lastnight"),
+            "hrv_status": last.get("hrv_status"),
+            "hrv_base_lo": base[0] if len(base) == 2 else None,
+            "hrv_base_hi": base[1] if len(base) == 2 else None,
+            "rhr": last.get("rhr"),
+        })
+    return out
+
+
 def build(now, cache_file=None, bb_file=None):
     plan = {"schema": SCHEMA, "generated": iso(now), "tz": "America/New_York",
             "errors": [], "sleeps": [], "naps": [], "preshift": [], "shifts": []}
@@ -245,6 +282,10 @@ def build(now, cache_file=None, bb_file=None):
     plan["shifts"] = v_shifts_ahead(now, shift_dates, DAYS_AHEAD)
     plan["naps"] = naps(now, shift_dates, DAYS_AHEAD)
     plan["preshift"] = preshift(now, rows, sync_iso, shift_dates)
+    try:
+        plan["recovery"] = recovery(now, rows)
+    except Exception as ex:
+        plan["errors"].append(f"recovery: {type(ex).__name__}: {ex}")
     try:
         plan["coverage_end"] = max(shift_dates)
     except ValueError:

@@ -103,6 +103,7 @@ class AlarmActionReceiver : BroadcastReceiver() {
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         PlanRepo.cached(ctx)?.let { Scheduler.reschedule(ctx, it) }
+        runCatching { ShiftWidget.updateAll(ctx) }
         App.enqueueRefresh(ctx)
     }
 }

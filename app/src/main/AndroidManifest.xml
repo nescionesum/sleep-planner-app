@@ -36,6 +36,12 @@
             android:showWhenLocked="true"
             android:turnScreenOn="true" />
 
+        <receiver android:name=".ShiftWidget" android:exported="false" android:label="Shift and sleep">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_shift_info" />
+        </receiver>
         <receiver android:name=".WakeReceiver" android:exported="false" />
         <receiver android:name=".NotifyReceiver" android:exported="false" />
         <receiver android:name=".AlarmActionReceiver" android:exported="false" />

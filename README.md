@@ -7,6 +7,7 @@ The phone app does not do any sleep math. The Hermes host builds the plan from
 and the app fetches it over the VPN, caches it, and schedules:
 
 - Wake alarm (alarm stream, rings through Do Not Disturb)
+- Home-screen widget "Shift and sleep": next shift countdown, bed / wake / caffeine, 24 h timeline
 - Notifications: caffeine cutoff, bedtime (90 min ahead, re-sent if it moves 30+ min),
   lights off at bedtime, nap before the first night of a run, pre-shift summary
   30 min before each shift, Garmin sync nudge, schedule-coverage warning
