@@ -51,17 +51,31 @@ def age_s():
         return 1e9
 
 
-def plan_lead():
+def plan_settings():
     try:
         with open(PLAN) as f:
-            return json.load(f).get("wake_lead_min")
+            j = json.load(f)
+        return j.get("wake_lead_min"), j.get("lead_overrides") or {}
     except Exception:
-        return None
+        return None, None
 
 
-def rebuild(force, lead):
+def parse_overrides(text):
+    out = {}
+    for part in (text or "").split(","):
+        try:
+            d, m = part.split(":")
+            time.strptime(d, "%Y-%m-%d")
+            out[d] = max(15, min(240, int(m)))
+        except ValueError:
+            continue
+    return out
+
+
+def rebuild(force, lead, overrides):
     with _lock:
-        changed = lead is not None and plan_lead() != lead
+        cur_lead, cur_over = plan_settings()
+        changed = (lead is not None and cur_lead != lead) or cur_over != overrides
         if not changed:
             if not force and age_s() < MAX_AGE_S:
                 return None
@@ -69,6 +83,8 @@ def rebuild(force, lead):
                 return None
         _last_build[0] = time.time()
         cmd = [sys.executable, EXPORTER] + (["--wake-lead", str(lead)] if lead else [])
+        if overrides:
+            cmd += ["--lead-overrides", ",".join(f"{d}:{m}" for d, m in sorted(overrides.items()))]
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
         return None if r.returncode == 0 else (r.stderr or r.stdout)[-400:]
 
@@ -103,7 +119,8 @@ class H(BaseHTTPRequestHandler):
             lead = max(15, min(240, int(q.get("wake_lead", [""])[0])))
         except ValueError:
             lead = None
-        err = rebuild(fresh, lead)
+        overrides = parse_overrides(q.get("lead_over", [""])[0])
+        err = rebuild(fresh, lead, overrides)
         if not os.path.exists(PLAN):
             return self.send(503, "plan not built: " + (err or "unknown"))
         with open(PLAN, "rb") as f:

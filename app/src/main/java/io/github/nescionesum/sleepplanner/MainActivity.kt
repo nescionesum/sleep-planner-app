@@ -132,17 +132,30 @@ class MainActivity : ComponentActivity() {
         var busy by remember { mutableStateOf(false) }
         var err by remember { mutableStateOf(Prefs(this).lastError) }
         var now by remember { mutableStateOf(Instant.now()) }
+        var tick by remember { mutableStateOf(0) }
+        var pending by remember { mutableStateOf(false) }
         fun refresh(fresh: Boolean) {
-            if (busy) return
+            if (busy) { pending = true; return }
             busy = true
             scope.launch {
-                err = withContext(Dispatchers.IO) { PlanRepo.refresh(this@MainActivity, fresh) }
-                plan = PlanRepo.cached(this@MainActivity)
+                do {
+                    pending = false
+                    err = withContext(Dispatchers.IO) { PlanRepo.refresh(this@MainActivity, fresh) }
+                    plan = PlanRepo.cached(this@MainActivity)
+                } while (pending)
                 busy = false
             }
         }
         LaunchedEffect(Unit) { refresh(false) }
         LaunchedEffect(Unit) { while (true) { delay(30_000); now = Instant.now() } }
+        val onDayChange: (Boolean) -> Unit = { leadChanged ->
+            tick++
+            if (leadChanged) refresh(false)
+            else {
+                PlanRepo.cached(this@MainActivity)?.let { Scheduler.reschedule(this@MainActivity, it) }
+                runCatching { ShiftWidget.updateAll(this@MainActivity) }
+            }
+        }
 
         Column(
             Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState())
@@ -169,11 +182,11 @@ class MainActivity : ComponentActivity() {
                 }
             } else {
                 val next = p.sleeps.firstOrNull { (it.wake ?: it.bedtime ?: now).isAfter(now) }
-                Hero(p, next, now)
+                Hero(p, next, now, tick, onDayChange)
                 ShiftCard(p, now)
                 p.preshift.firstOrNull { it.shiftStart.isAfter(now) && it.lines.size > 1 }?.let { PreshiftCard(it) }
                 p.recovery?.let { RecoveryCard(it) }
-                WeekCard(p, next, now)
+                WeekCard(p, next, now, tick, onDayChange)
                 StatusFooter(p, err)
             }
             Spacer(Modifier.height(12.dp))
@@ -181,7 +194,7 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun Hero(p: Plan, s: Sleep?, now: Instant) {
+    private fun Hero(p: Plan, s: Sleep?, now: Instant, tick: Int, onDayChange: (Boolean) -> Unit) {
         Box(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp))
                 .background(Brush.verticalGradient(listOf(Color(0xFF283462), Color(0xFF1A2036), CardC)))
@@ -217,7 +230,7 @@ class MainActivity : ComponentActivity() {
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         val pr = Prefs(this@MainActivity)
-                        val alarm = pr.alarmOn && s.wake != null && (s.wakeKind == "fixed" || pr.alarmFlexible)
+                        val alarm = tick >= 0 && Scheduler.alarmFor(pr, s)
                         Stat("WAKE", (if (s.wakeKind == "fixed") "" else "~") + Fmt.time(s.wake),
                             if (alarm) "alarm set" else "no alarm", TextC)
                         val caf = s.caffeineCutoff
@@ -226,6 +239,8 @@ class MainActivity : ComponentActivity() {
                         Stat("LATEST", s.latest?.let { Fmt.time(it) } ?: "none", "for 6h sleep", Dim)
                     }
                     if (s.wakeReason.isNotBlank()) Text("Wake anchor: ${s.wakeReason}", color = Dim, fontSize = 12.sp)
+                    Spacer(Modifier.height(4.dp))
+                    DayControls(s, tick, onDayChange)
 
                     Spacer(Modifier.height(8.dp))
                     TimelineView(p, now)
@@ -370,16 +385,23 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun WeekCard(p: Plan, next: Sleep?, now: Instant) {
+    private fun WeekCard(p: Plan, next: Sleep?, now: Instant, tick: Int, onDayChange: (Boolean) -> Unit) {
         val rows = p.sleeps.filter { it !== next && (it.bedtime ?: now).isAfter(now) }
         if (rows.isEmpty()) return
         val zone = ZoneId.systemDefault()
+        var open by remember { mutableStateOf<String?>(null) }
+        val pr = Prefs(this@MainActivity)
         Panel {
-            Kicker("WEEK AHEAD · PROVISIONAL")
+            Kicker("WEEK AHEAD · TAP A DAY TO ADJUST")
             rows.forEach { s ->
                 val wd = runCatching { LocalDate.parse(s.wakeDate) }.getOrNull()
                 val shift = p.shifts.firstOrNull { it.start.atZone(zone).toLocalDate() == wd }
-                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                val alarm = tick >= 0 && Scheduler.alarmFor(pr, s)
+                val custom = s.wakeDate in pr.leadOverrides || s.wakeDate in pr.noAlarmDates ||
+                    s.wakeDate in pr.forceAlarmDates
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                    .clickable { open = if (open == s.wakeDate) null else s.wakeDate }
+                    .padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.width(56.dp)) {
                         Text(wd?.format(DateTimeFormatter.ofPattern("EEE")) ?: "", fontWeight = FontWeight.SemiBold)
                         Text(wd?.format(DateTimeFormatter.ofPattern("MMM d")) ?: "", color = Dim, fontSize = 11.sp)
@@ -387,11 +409,16 @@ class MainActivity : ComponentActivity() {
                     Column(Modifier.weight(1f)) {
                         Text("${Fmt.time(s.bedtime)}  to  ${if (s.wakeKind == "fixed") "" else "~"}${Fmt.time(s.wake)}",
                             fontSize = 15.sp)
-                        Text(Fmt.dur(s.expectedH) + if (s.under6) " · under 6h" else "",
+                        Text(Fmt.dur(s.expectedH) + (if (s.under6) " · under 6h" else "") +
+                            (if (alarm) " · alarm" else " · no alarm") + (if (custom) " · custom" else ""),
                             color = if (s.under6) Warn else Dim, fontSize = 12.sp)
                     }
                     if (shift != null) Chip(shift.label, if (shift.night) NightC else ShiftC)
                     else Chip("Off", Dim)
+                }
+                if (open == s.wakeDate) {
+                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color(0x14FFFFFF))
+                        .padding(12.dp)) { DayControls(s, tick, onDayChange) }
                 }
             }
         }
@@ -408,6 +435,54 @@ class MainActivity : ComponentActivity() {
             p.coverageEnd?.let { Text("Schedule covers through $it", color = Dim, fontSize = 12.sp) }
             err?.let { Text("Last refresh: $it", color = Warn, fontSize = 12.sp) }
             p.errors.forEach { Text(it, color = Warn, fontSize = 12.sp) }
+        }
+    }
+
+    @Composable
+    private fun DayControls(s: Sleep, tick: Int, onChange: (Boolean) -> Unit) {
+        val pr = Prefs(this@MainActivity)
+        val default = pr.wakeLeadMin
+        val override = if (tick >= 0) pr.leadOverrides[s.wakeDate] else null
+        val lead = override ?: default
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (s.wakeReason.startsWith("shift")) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Wake before shift", fontSize = 14.sp)
+                        Text(if (override != null) "this day only · default $default min" else "default",
+                            color = Dim, fontSize = 11.sp)
+                    }
+                    Pill("−15") { pr.setLeadOverride(s.wakeDate, (lead - 15).coerceAtLeast(15)); onChange(true) }
+                    Text("$lead min", fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 10.dp))
+                    Pill("+15") { pr.setLeadOverride(s.wakeDate, (lead + 15).coerceAtMost(240)); onChange(true) }
+                }
+                if (override != null) Pill("Reset to default") { pr.setLeadOverride(s.wakeDate, null); onChange(true) }
+            }
+            val auto = Scheduler.autoAlarm(pr, s)
+            val on = tick >= 0 && Scheduler.alarmFor(pr, s)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Alarm ${Fmt.time(s.wake)}", fontSize = 14.sp)
+                    val note = when {
+                        !pr.alarmOn -> "alarms are off in Settings"
+                        s.wake == null -> "no wake time"
+                        s.wakeDate in pr.noAlarmDates -> "turned off for this day"
+                        s.wakeDate in pr.forceAlarmDates -> "turned on for this day"
+                        auto -> "automatic"
+                        else -> "none by default (day off)"
+                    }
+                    Text(note, color = Dim, fontSize = 11.sp)
+                }
+                Switch(checked = on, enabled = pr.alarmOn && s.wake != null, onCheckedChange = { want ->
+                    val d = s.wakeDate
+                    pr.noAlarmDates = pr.noAlarmDates - d
+                    pr.forceAlarmDates = pr.forceAlarmDates - d
+                    if (want && !auto) pr.forceAlarmDates = pr.forceAlarmDates + d
+                    if (!want && auto) pr.noAlarmDates = pr.noAlarmDates + d
+                    onChange(false)
+                }, colors = SwitchDefaults.colors(checkedTrackColor = SleepC, checkedThumbColor = Color(0xFF0E1530)))
+            }
         }
     }
 
@@ -475,7 +550,7 @@ class MainActivity : ComponentActivity() {
             pr.bedLeadMin = lead.toIntOrNull() ?: 90
             pr.snoozeMin = snooze.toIntOrNull() ?: 9
             val oldLead = pr.wakeLeadMin
-            pr.wakeLeadMin = wakeLead.toIntOrNull() ?: 90
+            pr.wakeLeadMin = wakeLead.toIntOrNull() ?: 75
             PlanRepo.cached(this@MainActivity)?.let { Scheduler.reschedule(this@MainActivity, it) }
             if (pr.wakeLeadMin != oldLead) {
                 val app = applicationContext
@@ -510,8 +585,12 @@ class MainActivity : ComponentActivity() {
                 Kicker("WAKE ALARM")
                 ToggleRow("Wake alarm", "Rings through Do Not Disturb", pr.alarmOn) { pr.alarmOn = it }
                 ToggleRow("Days with no fixed wake", "Days off and recovery days", pr.alarmFlexible) { pr.alarmFlexible = it }
+                ToggleRow("Weekends: only for shifts", "No automatic weekend alarm unless you work", pr.weekendShiftOnly) {
+                    pr.weekendShiftOnly = it
+                }
                 NumberField("Wake before a shift, minutes (15 to 240)", wakeLead) { wakeLead = it }
-                Text("School days still wake at 7:00 AM if that is earlier.", color = Dim, fontSize = 12.sp)
+                Text("Default for every shift. Change single days from the main screen. School days still wake at 7:00 AM if that is earlier.",
+                    color = Dim, fontSize = 12.sp)
                 NumberField("Snooze, minutes", snooze) { snooze = it }
                 Spacer(Modifier.height(6.dp))
                 Pill(if (tested) "Test alarm set, rings in 10 s" else "Test alarm in 10 s") {

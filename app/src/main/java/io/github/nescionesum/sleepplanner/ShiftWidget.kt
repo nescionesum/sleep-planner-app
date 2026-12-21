@@ -105,7 +105,7 @@ class ShiftWidget : AppWidgetProvider() {
             val s = plan.sleeps.firstOrNull { (it.wake ?: it.bedtime ?: now).isAfter(now) }
             v.setTextViewText(R.id.w_bed, Fmt.time(s?.bedtime))
             v.setTextViewText(R.id.w_wake, (if (s?.wakeKind == "fixed") "" else "~") + Fmt.time(s?.wake))
-            val alarm = s != null && prefs.alarmOn && (s.wakeKind == "fixed" || prefs.alarmFlexible)
+            val alarm = s != null && Scheduler.alarmFor(prefs, s)
             v.setTextViewText(R.id.w_wake_label, if (alarm) "WAKE · ALARM" else "WAKE")
             val caf = s?.caffeineCutoff
             v.setTextViewText(R.id.w_caf, if (caf != null && caf.isBefore(now)) "now off" else Fmt.time(caf))

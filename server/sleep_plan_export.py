@@ -25,7 +25,12 @@ OUT_FILE = os.path.join(OUT_DIR, "plan.json")
 DAYS_AHEAD = 7
 PRESHIFT_HORIZON_H = 36
 SCHEMA = 1
-WAKE_LEAD_MIN = 90  # wake this long before a shift; set from the app via --wake-lead
+WAKE_LEAD_MIN = 75  # wake this long before a shift; set from the app via --wake-lead
+LEAD_OVERRIDES = {}  # {"YYYY-MM-DD": minutes} per wake date, from the app via --lead-overrides
+
+
+def lead_for(wake_date):
+    return LEAD_OVERRIDES.get(str(wake_date), WAKE_LEAD_MIN)
 
 
 def wake_for_day(wake_date, shift_dates, cal):
@@ -36,7 +41,7 @@ def wake_for_day(wake_date, shift_dates, cal):
         if not pt:
             continue
         st = datetime(wake_date.year, wake_date.month, wake_date.day, pt[0], 0, tzinfo=TZ)
-        cands.append((st - timedelta(minutes=WAKE_LEAD_MIN), f"shift {ps.fmt_t(st)}"))
+        cands.append((st - timedelta(minutes=lead_for(wake_date)), f"shift {ps.fmt_t(st)}"))
     if ps.school_day(wake_date, cal) and not ps.late_prev_day(wake_date, shift_dates):
         cands.append((datetime.combine(wake_date, time(7, 0), tzinfo=TZ), "school"))
     if cands:
@@ -149,7 +154,7 @@ def post_night_sleep(now, rows, shift_dates, cal, wake_date):
     est = target + timedelta(hours=need_h, minutes=ps.FALL_ASLEEP_MIN)
     fixed_wake = None
     for st2, en2, s2 in spans(shift_dates):
-        cand = st2 - timedelta(minutes=WAKE_LEAD_MIN)
+        cand = st2 - timedelta(minutes=lead_for(wake_date))
         if st2.date() == wake_date and cand > target and (fixed_wake is None or cand < fixed_wake[0]):
             fixed_wake = (cand, f"shift {ps.fmt_t(st2)}")
     if fixed_wake and fixed_wake[0] <= est:
@@ -246,7 +251,7 @@ def recovery(now, rows):
 
 def build(now, cache_file=None, bb_file=None):
     plan = {"schema": SCHEMA, "generated": iso(now), "tz": "America/New_York",
-            "wake_lead_min": WAKE_LEAD_MIN,
+            "wake_lead_min": WAKE_LEAD_MIN, "lead_overrides": dict(sorted(LEAD_OVERRIDES.items())),
             "errors": [], "sleeps": [], "naps": [], "preshift": [], "shifts": []}
     try:
         shift_dates = ps.all_v_shift_dates()
@@ -315,17 +320,31 @@ def build(now, cache_file=None, bb_file=None):
     return plan
 
 
+def parse_overrides(text):
+    out = {}
+    for part in (text or "").split(","):
+        try:
+            d, m = part.split(":")
+            datetime.strptime(d, "%Y-%m-%d")
+            out[d] = max(15, min(240, int(m)))
+        except ValueError:
+            continue
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--now")
     ap.add_argument("--stdout", action="store_true")
     ap.add_argument("--cache-file", help="read Garmin rows from this file (testing)")
     ap.add_argument("--bb-file", help="read Body Battery series from this file (testing)")
-    ap.add_argument("--wake-lead", type=int, help="minutes to wake before a shift (default 90)")
+    ap.add_argument("--wake-lead", type=int, help="minutes to wake before a shift (default 75)")
+    ap.add_argument("--lead-overrides", help="per-day leads: 2026-12-23:60,2026-12-24:120")
     a = ap.parse_args()
     global WAKE_LEAD_MIN
     if a.wake_lead:
         WAKE_LEAD_MIN = max(15, min(240, a.wake_lead))
+    LEAD_OVERRIDES.update(parse_overrides(a.lead_overrides))
     now = datetime.fromisoformat(a.now).replace(tzinfo=TZ) if a.now else datetime.now(TZ)
     plan = build(now, a.cache_file, a.bb_file)
     text = json.dumps(plan, indent=1)

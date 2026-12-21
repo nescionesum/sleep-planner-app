@@ -22,6 +22,25 @@ data class Event(
 )
 
 object Scheduler {
+    /** Single rule for whether a sleep gets a wake alarm; used by scheduling, UI and widget. */
+    fun alarmFor(p: Prefs, s: Sleep): Boolean {
+        if (!p.alarmOn || s.wake == null) return false
+        if (s.wakeDate in p.noAlarmDates) return false
+        if (s.wakeDate in p.forceAlarmDates) return true
+        return autoAlarm(p, s)
+    }
+
+    /** What the rules give before any per-day switch. */
+    fun autoAlarm(p: Prefs, s: Sleep): Boolean {
+        if (s.wake == null) return false
+        val shiftWake = s.wakeReason.startsWith("shift")
+        val weekend = runCatching {
+            LocalDate.parse(s.wakeDate).dayOfWeek.value >= 6
+        }.getOrDefault(false)
+        if (weekend && p.weekendShiftOnly && !shiftWake) return false
+        return s.wakeKind == "fixed" || p.alarmFlexible
+    }
+
     private const val DRIFT_MS = 30 * 60_000L
     private const val HORIZON_DAYS = 7L
 
@@ -37,7 +56,7 @@ object Scheduler {
                     (if (s.wakeReason.isNotBlank()) " (${s.wakeReason})" else "")
             } ?: ""
 
-            if (p.alarmOn && s.wake != null && (s.wakeKind == "fixed" || p.alarmFlexible)) {
+            if (s.wake != null && alarmFor(p, s)) {
                 out += Event("wake|${s.wakeDate}", s.wake, true, "Wake up",
                     s.wakeReason.ifBlank { "Planned wake" }, App.CH_ALARM)
             }

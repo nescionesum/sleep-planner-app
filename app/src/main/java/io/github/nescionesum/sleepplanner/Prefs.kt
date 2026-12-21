@@ -34,8 +34,38 @@ class Prefs(ctx: Context) {
         get() = p.getInt("bed_lead", 90)
         set(v) = p.edit().putInt("bed_lead", v.coerceIn(0, 240)).apply()
     var wakeLeadMin: Int
-        get() = p.getInt("wake_lead", 90)
-        set(v) = p.edit().putInt("wake_lead", v.coerceIn(15, 240)).apply()
+        get() = p.getInt("wake_lead2", 75)
+        set(v) = p.edit().putInt("wake_lead2", v.coerceIn(15, 240)).apply()
+
+    /** Per wake date: minutes before the shift, overriding the default. */
+    var leadOverrides: Map<String, Int>
+        get() = (p.getString("lead_over", "") ?: "").split(",").mapNotNull {
+            val kv = it.split(":"); if (kv.size == 2) kv[1].toIntOrNull()?.let { m -> kv[0] to m } else null
+        }.toMap()
+        set(v) = p.edit().putString("lead_over", v.entries.joinToString(",") { "${it.key}:${it.value}" }).apply()
+
+    fun setLeadOverride(date: String, minutes: Int?) {
+        val m = leadOverrides.toMutableMap()
+        if (minutes == null || minutes == wakeLeadMin) m.remove(date) else m[date] = minutes.coerceIn(15, 240)
+        leadOverrides = m
+    }
+
+    /** Wake dates with the alarm turned off, or forced on, by hand. */
+    var noAlarmDates: Set<String>
+        get() = p.getStringSet("no_alarm", emptySet()) ?: emptySet()
+        set(v) = p.edit().putStringSet("no_alarm", v).apply()
+    var forceAlarmDates: Set<String>
+        get() = p.getStringSet("force_alarm", emptySet()) ?: emptySet()
+        set(v) = p.edit().putStringSet("force_alarm", v).apply()
+
+    var weekendShiftOnly by flag("weekend_shift_only", true)
+
+    /** Drop per-day settings for dates already past. */
+    fun pruneDays(today: String) {
+        leadOverrides = leadOverrides.filterKeys { it >= today }
+        noAlarmDates = noAlarmDates.filter { it >= today }.toSet()
+        forceAlarmDates = forceAlarmDates.filter { it >= today }.toSet()
+    }
     var snoozeMin: Int
         get() = p.getInt("snooze", 9)
         set(v) = p.edit().putInt("snooze", v.coerceIn(1, 30)).apply()
