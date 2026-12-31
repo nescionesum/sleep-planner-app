@@ -286,6 +286,30 @@ class MainActivity : ComponentActivity() {
                 Spacer(Modifier.height(6.dp))
                 Chip("Nap ${Fmt.time(it.windowStart)} to ${Fmt.time(it.windowEnd)}", NapC)
             }
+            Coworkers(sh)
+        }
+    }
+
+    @Composable
+    private fun Coworkers(sh: Shift) {
+        if (sh.coworkers.isEmpty()) return
+        Spacer(Modifier.height(10.dp))
+        Kicker("WORKING WITH")
+        val (same, other) = sh.coworkers.partition { it.site == sh.site }
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
+            (same + other).forEach { c ->
+                val col = when {
+                    c.label.contains("10p") || c.label.contains("6p-7a") -> NightC
+                    c.site == sh.site -> ShiftC
+                    else -> Dim
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(6.dp).clip(CircleShape).background(col))
+                    Spacer(Modifier.width(10.dp))
+                    Text(c.name, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                    Text(c.label, color = Dim, fontSize = 13.sp)
+                }
+            }
         }
     }
 
@@ -418,7 +442,10 @@ class MainActivity : ComponentActivity() {
                 }
                 if (open == s.wakeDate) {
                     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color(0x14FFFFFF))
-                        .padding(12.dp)) { DayControls(s, tick, onDayChange) }
+                        .padding(12.dp)) {
+                        DayControls(s, tick, onDayChange)
+                        if (shift != null) Coworkers(shift)
+                    }
                 }
             }
         }

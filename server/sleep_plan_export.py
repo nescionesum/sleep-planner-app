@@ -163,15 +163,51 @@ def post_night_sleep(now, rows, shift_dates, cal, wake_date):
     return finish(entry, target, est, False, need_h)
 
 
+def roster_spans(roster, d):
+    """All roster entries starting on date d: (start, end, label, name)."""
+    out = []
+    for e in roster.get(str(d)) or []:
+        label = e.get("shift") or e.get("full_shift") or ""
+        pt = ps.parse_shift(label)
+        if not pt:
+            continue
+        st = datetime(d.year, d.month, d.day, pt[0], 0, tzinfo=TZ)
+        en = datetime(d.year, d.month, d.day, pt[1], 0, tzinfo=TZ)
+        if en <= st:
+            en += timedelta(days=1)
+        out.append((st, en, label, str(e.get("name", ""))))
+    return out
+
+
+def coworkers(roster, st, en):
+    """Everyone whose shift overlaps mine (same day, plus the previous night's crew)."""
+    out = []
+    for d in (st.date() - timedelta(days=1), st.date(), st.date() + timedelta(days=1)):
+        for s2, e2, label, name in roster_spans(roster, d):
+            if name.startswith(ps.V_PREFIX):
+                continue
+            ov = (min(en, e2) - max(st, s2)).total_seconds() / 60
+            if ov > 0:
+                out.append({"name": name, "label": label, "site": site_of(label),
+                            "start": iso(s2), "end": iso(e2), "overlap_min": int(ov)})
+    out.sort(key=lambda x: x["start"])
+    return out
+
+
 def v_shifts_ahead(now, shift_dates, days):
     out = []
     lo, hi = now - timedelta(hours=24), now + timedelta(days=days)
+    try:
+        roster = ps.load_shifts_json()
+    except Exception:
+        roster = {}
     for st, en, s in spans(shift_dates):
         if lo <= st <= hi:
             crosses = en.date() > st.date()
             out.append({"date": str(st.date()), "label": s, "site": site_of(s),
                         "start": iso(st), "end": iso(en), "crosses_midnight": crosses,
-                        "night": crosses and ps.hm(en) >= ps.NIGHT_END_MIN})
+                        "night": crosses and ps.hm(en) >= ps.NIGHT_END_MIN,
+                        "coworkers": coworkers(roster, st, en)})
     out.sort(key=lambda x: x["start"])
     return out
 

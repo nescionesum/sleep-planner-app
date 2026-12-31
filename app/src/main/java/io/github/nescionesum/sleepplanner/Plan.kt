@@ -25,8 +25,12 @@ data class Sleep(
     val error: String?,
 )
 
+data class Coworker(val name: String, val label: String, val site: String,
+                    val start: Instant, val end: Instant, val overlapMin: Int)
+
 data class Shift(
     val label: String, val start: Instant, val end: Instant, val night: Boolean,
+    val site: String = "", val coworkers: List<Coworker> = emptyList(),
 )
 
 data class Nap(
@@ -90,7 +94,13 @@ data class Plan(
                 shifts = o.objects("shifts").mapNotNull {
                     val s = it.time("start"); val e = it.time("end")
                     if (s == null || e == null) null
-                    else Shift(it.str("label") ?: "", s, e, it.optBoolean("night"))
+                    else Shift(it.str("label") ?: "", s, e, it.optBoolean("night"), it.str("site") ?: "",
+                        it.objects("coworkers").mapNotNull { c ->
+                            val cs = c.time("start"); val ce = c.time("end")
+                            if (cs == null || ce == null) null
+                            else Coworker(c.str("name") ?: "", c.str("label") ?: "", c.str("site") ?: "",
+                                cs, ce, c.optInt("overlap_min"))
+                        })
                 },
                 naps = o.objects("naps").mapNotNull {
                     val a = it.time("shift_start"); val n = it.time("notify_at")
