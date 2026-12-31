@@ -293,21 +293,29 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Coworkers(sh: Shift) {
         if (sh.coworkers.isEmpty()) return
+        // you, in start-time order with everyone else (added here if an older plan lacks you)
+        val people = (if (sh.coworkers.any { it.self }) sh.coworkers
+            else sh.coworkers + Coworker("You", sh.label, sh.site, sh.start, sh.end, 0, true))
+            .sortedWith(compareBy({ it.start }, { !it.self }))
         Spacer(Modifier.height(10.dp))
         Kicker("WORKING WITH")
-        val (same, other) = sh.coworkers.partition { it.site == sh.site }
         Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
-            (same + other).forEach { c ->
+            people.forEach { c ->
+                val night = c.end.epochSecond - c.start.epochSecond >= 9 * 3600 &&
+                    c.start.atZone(ZoneId.systemDefault()).hour >= 18
                 val col = when {
-                    c.label.contains("10p") || c.label.contains("6p-7a") -> NightC
-                    c.site == sh.site -> ShiftC
+                    c.self -> if (sh.night) NightC else ShiftC
+                    night -> NightC
                     else -> Dim
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(6.dp).clip(CircleShape).background(col))
+                    Box(Modifier.size(if (c.self) 8.dp else 6.dp).clip(CircleShape).background(col))
                     Spacer(Modifier.width(10.dp))
-                    Text(c.name, fontSize = 15.sp, modifier = Modifier.weight(1f))
-                    Text(c.label, color = Dim, fontSize = 13.sp)
+                    Text(c.name, fontSize = 15.sp, modifier = Modifier.weight(1f),
+                        fontWeight = if (c.self) FontWeight.Bold else FontWeight.Normal,
+                        color = if (c.self) Color.White else TextC)
+                    Text(c.label, color = if (c.self) TextC else Dim, fontSize = 13.sp,
+                        fontWeight = if (c.self) FontWeight.Bold else FontWeight.Normal)
                 }
             }
         }

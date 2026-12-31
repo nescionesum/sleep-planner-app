@@ -26,7 +26,7 @@ data class Sleep(
 )
 
 data class Coworker(val name: String, val label: String, val site: String,
-                    val start: Instant, val end: Instant, val overlapMin: Int)
+                    val start: Instant, val end: Instant, val overlapMin: Int, val self: Boolean = false)
 
 data class Shift(
     val label: String, val start: Instant, val end: Instant, val night: Boolean,
@@ -99,7 +99,7 @@ data class Plan(
                             val cs = c.time("start"); val ce = c.time("end")
                             if (cs == null || ce == null) null
                             else Coworker(c.str("name") ?: "", c.str("label") ?: "", c.str("site") ?: "",
-                                cs, ce, c.optInt("overlap_min"))
+                                cs, ce, c.optInt("overlap_min"), c.optBoolean("self"))
                         })
                 },
                 naps = o.objects("naps").mapNotNull {

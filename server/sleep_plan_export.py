@@ -184,12 +184,13 @@ def coworkers(roster, st, en):
     out = []
     for d in (st.date() - timedelta(days=1), st.date(), st.date() + timedelta(days=1)):
         for s2, e2, label, name in roster_spans(roster, d):
-            if name.startswith(ps.V_PREFIX):
-                continue
+            me = name.startswith(ps.V_PREFIX)
+            if me and s2 != st:
+                continue  # only this shift of mine, not neighbouring ones
             ov = (min(en, e2) - max(st, s2)).total_seconds() / 60
             if ov > 0:
                 out.append({"name": name, "label": label, "site": site_of(label),
-                            "start": iso(s2), "end": iso(e2), "overlap_min": int(ov)})
+                            "start": iso(s2), "end": iso(e2), "overlap_min": int(ov), "self": me})
     out.sort(key=lambda x: x["start"])
     return out
 
