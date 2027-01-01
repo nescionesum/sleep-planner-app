@@ -27,6 +27,7 @@ PRESHIFT_HORIZON_H = 36
 SCHEMA = 1
 WAKE_LEAD_MIN = 75  # wake this long before a shift; set from the app via --wake-lead
 LEAD_OVERRIDES = {}  # {"YYYY-MM-DD": minutes} per wake date, from the app via --lead-overrides
+LATE_ALARM_MIN = ps.FLEX_WAKE_CAP_MIN  # a shift alarm after 11:00 no longer sets the bedtime
 
 
 def lead_for(wake_date):
@@ -34,7 +35,8 @@ def lead_for(wake_date):
 
 
 def wake_for_day(wake_date, shift_dates, cal):
-    """preshift_sleep.wake_for_day with an adjustable lead instead of a fixed 1.5 h."""
+    """Shift day: shift start minus the lead, and nothing earlier.
+    The 7:00 school wake applies only on days without a shift."""
     cands = []
     for s in shift_dates.get(str(wake_date), []):
         pt = ps.parse_shift(s)
@@ -42,7 +44,7 @@ def wake_for_day(wake_date, shift_dates, cal):
             continue
         st = datetime(wake_date.year, wake_date.month, wake_date.day, pt[0], 0, tzinfo=TZ)
         cands.append((st - timedelta(minutes=lead_for(wake_date)), f"shift {ps.fmt_t(st)}"))
-    if ps.school_day(wake_date, cal) and not ps.late_prev_day(wake_date, shift_dates):
+    if not cands and ps.school_day(wake_date, cal) and not ps.late_prev_day(wake_date, shift_dates):
         cands.append((datetime.combine(wake_date, time(7, 0), tzinfo=TZ), "school"))
     if cands:
         cands.sort(key=lambda x: x[0])
@@ -50,7 +52,22 @@ def wake_for_day(wake_date, shift_dates, cal):
     return None, "flexible", False
 
 
-ps.wake_for_day = wake_for_day  # compute_bedtime looks this up at call time
+def late_alarm(wake_dt, wake_date):
+    """True for evening and night shifts, where the alarm is only a backstop."""
+    cap = datetime.combine(wake_date, time(0, 0), tzinfo=TZ) + timedelta(minutes=LATE_ALARM_MIN)
+    return wake_dt is not None and wake_dt > cap
+
+
+def bedtime_anchor(wake_date, shift_dates, cal):
+    """What compute_bedtime counts back from. Counting back from a 2:45 PM alarm
+    would put bedtime near dawn, so late alarms use the day-off bedtime instead."""
+    wake_dt, reason, fixed = wake_for_day(wake_date, shift_dates, cal)
+    if late_alarm(wake_dt, wake_date):
+        return None, "flexible", False
+    return wake_dt, reason, fixed
+
+
+ps.wake_for_day = bedtime_anchor  # compute_bedtime looks this up at call time
 
 
 def iso(d):
@@ -108,6 +125,16 @@ def finish(entry, target, wake, fixed, need_h):
     return entry
 
 
+def finish_late(entry, target, alarm, reason, need_h):
+    """Evening or night shift: "wake" is the alarm, "sleep_end" is when sleep
+    should be done by itself. Sleep length is counted to sleep_end."""
+    end = min(target + timedelta(hours=need_h, minutes=ps.FALL_ASLEEP_MIN), alarm)
+    finish(entry, target, end, False, need_h)
+    entry.update({"wake": iso(alarm), "wake_kind": "fixed", "wake_reason": reason,
+                  "sleep_end": iso(end), "under6": entry["expected_h"] < ps.LATEST_SLEEP_H})
+    return entry
+
+
 def normal_sleep(now_d, rows, sync_iso, series, shift_dates, cal, wake_date):
     bt = ps.compute_bedtime(now_d, rows, sync_iso, series, shift_dates, cal)
     if bt["wake_date"] != wake_date:
@@ -120,6 +147,9 @@ def normal_sleep(now_d, rows, sync_iso, series, shift_dates, cal, wake_date):
     target, ch = apply_floor(bt["target"], shift_dates)
     if ch:
         entry["changes"].append(ch)
+    alarm, reason, _ = wake_for_day(wake_date, shift_dates, cal)
+    if late_alarm(alarm, wake_date):
+        return finish_late(entry, target, alarm, reason, bt["need_h"])
     wake = bt["wake_dt"] if bt["fixed"] else bt["wake_est"]
     if not bt["fixed"] and wake and wake < target + timedelta(hours=1):
         cap = datetime.combine(wake_date, time(11, 0), tzinfo=TZ)
@@ -160,6 +190,8 @@ def post_night_sleep(now, rows, shift_dates, cal, wake_date):
     if fixed_wake and fixed_wake[0] <= est:
         entry["wake_reason"] = fixed_wake[1]
         return finish(entry, target, fixed_wake[0], True, need_h)
+    if fixed_wake:  # another shift tonight: sleep ends by itself, alarm is the backstop
+        return finish_late(entry, target, fixed_wake[0], fixed_wake[1], need_h)
     return finish(entry, target, est, False, need_h)
 
 
@@ -327,6 +359,22 @@ def build(now, cache_file=None, bb_file=None):
     plan["garmin_stale"] = stale
 
     d0, _ = ps.upcoming_sleep(calc_now(now, shift_dates), shift_dates)
+    # The engine moves on to tomorrow at noon. Keep today in the plan while its shift
+    # alarm is still ahead, or the app would cancel a 2:45 PM alarm at noon.
+    today = now.date()
+    alarm, _, _ = wake_for_day(today, shift_dates, cal)
+    if d0 > today and alarm and alarm > now:
+        try:
+            if ps.overnight_before(today, shift_dates):
+                e = post_night_sleep(now, rows, shift_dates, cal, today)
+            else:
+                prev = datetime.combine(today - timedelta(days=1), time(16, 0), tzinfo=TZ)
+                e = normal_sleep(calc_now(prev, shift_dates), rows, sync_iso, {}, shift_dates, cal, today)
+            if e:
+                e["provisional"] = False
+                plan["sleeps"].append(e)
+        except Exception as ex:
+            plan["errors"].append(f"{today}: {type(ex).__name__}: {ex}")
     for i in range(DAYS_AHEAD):
         wd = d0 + timedelta(days=i)
         try:

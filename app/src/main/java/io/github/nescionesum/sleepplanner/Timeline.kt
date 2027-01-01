@@ -41,7 +41,7 @@ object Timeline {
         val out = mutableListOf<Seg>()
         for (s in plan.sleeps) {
             val bed = s.bedtime ?: continue
-            val wake = s.wake ?: s.needH?.let { bed.plusSeconds((it * 3600).toLong()) } ?: continue
+            val wake = s.sleepEnd ?: s.wake ?: s.needH?.let { bed.plusSeconds((it * 3600).toLong()) } ?: continue
             add(out, bed, wake, Palette.SLEEP)
         }
         for (n in plan.naps) add(out, n.windowStart, n.windowEnd, Palette.NAP)

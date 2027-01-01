@@ -52,7 +52,7 @@ object Scheduler {
         for (s in plan.sleeps) {
             val bed = s.bedtime ?: continue
             val wakeTxt = s.wake?.let {
-                (if (s.wakeKind == "fixed") "Wake " else "Wake ~") + Fmt.time(it) +
+                (if (s.sleepEnd != null) "Up by " else if (s.wakeKind == "fixed") "Wake " else "Wake ~") + Fmt.time(it) +
                     (if (s.wakeReason.isNotBlank()) " (${s.wakeReason})" else "")
             } ?: ""
 

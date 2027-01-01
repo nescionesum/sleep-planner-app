@@ -181,7 +181,10 @@ class MainActivity : ComponentActivity() {
                     err?.let { Text(it, color = Warn, fontSize = 13.sp) }
                 }
             } else {
-                val next = p.sleeps.firstOrNull { (it.wake ?: it.bedtime ?: now).isAfter(now) }
+                val next = p.sleeps.firstOrNull { (it.sleepEnd ?: it.wake ?: it.bedtime ?: now).isAfter(now) }
+                // Up already, but today's shift alarm has not rung yet
+                p.sleeps.firstOrNull { it !== next && it.sleepEnd?.isAfter(now) == false && it.wake?.isAfter(now) == true }
+                    ?.let { Panel { Kicker("TODAY'S ALARM"); DayControls(it, tick, onDayChange) } }
                 Hero(p, next, now, tick, onDayChange)
                 ShiftCard(p, now)
                 p.preshift.firstOrNull { it.shiftStart.isAfter(now) && it.lines.size > 1 }?.let { PreshiftCard(it) }
@@ -231,14 +234,16 @@ class MainActivity : ComponentActivity() {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         val pr = Prefs(this@MainActivity)
                         val alarm = tick >= 0 && Scheduler.alarmFor(pr, s)
-                        Stat("WAKE", (if (s.wakeKind == "fixed") "" else "~") + Fmt.time(s.wake),
+                        if (s.sleepEnd != null) Stat("WAKE", "~" + Fmt.time(s.sleepEnd),
+                            if (alarm) "alarm ${Fmt.time(s.wake)}" else "no alarm", TextC)
+                        else Stat("WAKE", (if (s.wakeKind == "fixed") "" else "~") + Fmt.time(s.wake),
                             if (alarm) "alarm set" else "no alarm", TextC)
                         val caf = s.caffeineCutoff
                         Stat("CAFFEINE", Fmt.time(caf),
                             if (caf != null && caf.isBefore(now)) "cut off now" else "last cup", CafC)
                         Stat("LATEST", s.latest?.let { Fmt.time(it) } ?: "none", "for 6h sleep", Dim)
                     }
-                    if (s.wakeReason.isNotBlank()) Text("Wake anchor: ${s.wakeReason}", color = Dim, fontSize = 12.sp)
+                    if (s.wakeReason.isNotBlank()) Text("Alarm based on: ${s.wakeReason}", color = Dim, fontSize = 12.sp)
                     Spacer(Modifier.height(4.dp))
                     DayControls(s, tick, onDayChange)
 
@@ -439,10 +444,12 @@ class MainActivity : ComponentActivity() {
                         Text(wd?.format(DateTimeFormatter.ofPattern("MMM d")) ?: "", color = Dim, fontSize = 11.sp)
                     }
                     Column(Modifier.weight(1f)) {
-                        Text("${Fmt.time(s.bedtime)}  to  ${if (s.wakeKind == "fixed") "" else "~"}${Fmt.time(s.wake)}",
+                        Text("${Fmt.time(s.bedtime)}  to  " +
+                            (if (s.sleepEnd == null && s.wakeKind == "fixed") "" else "~") + Fmt.time(s.sleepEnd ?: s.wake),
                             fontSize = 15.sp)
                         Text(Fmt.dur(s.expectedH) + (if (s.under6) " · under 6h" else "") +
-                            (if (alarm) " · alarm" else " · no alarm") + (if (custom) " · custom" else ""),
+                            (if (!alarm) " · no alarm"
+                                else if (s.sleepEnd != null) " · alarm ${Fmt.time(s.wake)}" else " · alarm") + (if (custom) " · custom" else ""),
                             color = if (s.under6) Warn else Dim, fontSize = 12.sp)
                     }
                     if (shift != null) Chip(shift.label, if (shift.night) NightC else ShiftC)
@@ -483,14 +490,14 @@ class MainActivity : ComponentActivity() {
             if (s.wakeReason.startsWith("shift")) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("Wake before shift", fontSize = 14.sp)
+                        Text("Alarm before shift", fontSize = 14.sp)
                         Text(if (override != null) "this day only · default $default min" else "default",
                             color = Dim, fontSize = 11.sp)
                     }
-                    Pill("−15") { pr.setLeadOverride(s.wakeDate, (lead - 15).coerceAtLeast(15)); onChange(true) }
+                    Pill("−5") { pr.setLeadOverride(s.wakeDate, (lead - 5).coerceAtLeast(15)); onChange(true) }
                     Text("$lead min", fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 10.dp))
-                    Pill("+15") { pr.setLeadOverride(s.wakeDate, (lead + 15).coerceAtMost(240)); onChange(true) }
+                    Pill("+5") { pr.setLeadOverride(s.wakeDate, (lead + 5).coerceAtMost(240)); onChange(true) }
                 }
                 if (override != null) Pill("Reset to default") { pr.setLeadOverride(s.wakeDate, null); onChange(true) }
             }
@@ -623,8 +630,8 @@ class MainActivity : ComponentActivity() {
                 ToggleRow("Weekends: only for shifts", "No automatic weekend alarm unless you work", pr.weekendShiftOnly) {
                     pr.weekendShiftOnly = it
                 }
-                NumberField("Wake before a shift, minutes (15 to 240)", wakeLead) { wakeLead = it }
-                Text("Default for every shift. Change single days from the main screen. School days still wake at 7:00 AM if that is earlier.",
+                NumberField("Alarm before a shift, minutes (15 to 240)", wakeLead) { wakeLead = it }
+                Text("Default for every shift. Change single days from the main screen. The 7:00 AM school alarm applies only on days without a shift.",
                     color = Dim, fontSize = 12.sp)
                 NumberField("Snooze, minutes", snooze) { snooze = it }
                 Spacer(Modifier.height(6.dp))

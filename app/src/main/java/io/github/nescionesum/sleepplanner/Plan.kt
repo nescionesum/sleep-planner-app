@@ -23,6 +23,8 @@ data class Sleep(
     val provisional: Boolean,
     val noSleepPossible: Boolean,
     val error: String?,
+    /** Evening and night shifts: when sleep should end by itself. [wake] is then the later alarm. */
+    val sleepEnd: Instant? = null,
 )
 
 data class Coworker(val name: String, val label: String, val site: String,
@@ -89,6 +91,7 @@ data class Plan(
                         provisional = it.optBoolean("provisional"),
                         noSleepPossible = it.optBoolean("no_sleep_possible"),
                         error = it.str("error"),
+                        sleepEnd = it.time("sleep_end"),
                     )
                 },
                 shifts = o.objects("shifts").mapNotNull {
