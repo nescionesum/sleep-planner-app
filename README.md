@@ -7,9 +7,10 @@ The phone app does not do any sleep math. The Hermes host builds the plan from
 and the app fetches it over the VPN, caches it, and schedules:
 
 - Wake alarm (alarm stream, rings through Do Not Disturb). On a day with a shift it is
-  75 min before the shift (adjustable, per day in 5 min steps). The 7:00 AM school wake
-  applies only on days without a shift. If the shift alarm is after 11:00 AM, bedtime
-  follows the usual day-off bedtime instead of counting back from the alarm.
+  75 min before the shift (adjustable, per day in 5 min steps). Days off, school days included,
+  have no alarm until one is set by hand for that day; any time can be picked, up to a week ahead.
+  If the alarm is after 11:00 AM, bedtime follows the usual day-off bedtime instead of counting
+  back from the alarm. Shift alarms do not need Garmin data.
 - Home-screen widget "Shift and sleep": next shift countdown, bed / wake / caffeine, 24 h timeline
 - Notifications: caffeine cutoff, bedtime (90 min ahead, re-sent if it moves 30+ min),
   lights off at bedtime, nap before the first night of a run, pre-shift summary

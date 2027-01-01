@@ -27,6 +27,8 @@ PRESHIFT_HORIZON_H = 36
 SCHEMA = 1
 WAKE_LEAD_MIN = 75  # wake this long before a shift; set from the app via --wake-lead
 LEAD_OVERRIDES = {}  # {"YYYY-MM-DD": minutes} per wake date, from the app via --lead-overrides
+DAY_ALARMS = {}  # {"YYYY-MM-DD": minute of day} alarms V set by hand, via --day-alarms
+OWN = "your alarm"
 LATE_ALARM_MIN = ps.FLEX_WAKE_CAP_MIN  # a shift alarm after 11:00 no longer sets the bedtime
 
 
@@ -34,9 +36,8 @@ def lead_for(wake_date):
     return LEAD_OVERRIDES.get(str(wake_date), WAKE_LEAD_MIN)
 
 
-def wake_for_day(wake_date, shift_dates, cal):
-    """Shift day: shift start minus the lead, and nothing earlier.
-    The 7:00 school wake applies only on days without a shift."""
+def shift_alarm(wake_date, shift_dates):
+    """(shift start minus the lead, reason) for the day's first shift, or (None, None)."""
     cands = []
     for s in shift_dates.get(str(wake_date), []):
         pt = ps.parse_shift(s)
@@ -44,12 +45,17 @@ def wake_for_day(wake_date, shift_dates, cal):
             continue
         st = datetime(wake_date.year, wake_date.month, wake_date.day, pt[0], 0, tzinfo=TZ)
         cands.append((st - timedelta(minutes=lead_for(wake_date)), f"shift {ps.fmt_t(st)}"))
-    if not cands and ps.school_day(wake_date, cal) and not ps.late_prev_day(wake_date, shift_dates):
-        cands.append((datetime.combine(wake_date, time(7, 0), tzinfo=TZ), "school"))
-    if cands:
-        cands.sort(key=lambda x: x[0])
-        return cands[0][0], cands[0][1], True
-    return None, "flexible", False
+    return min(cands, key=lambda x: x[0]) if cands else (None, None)
+
+
+def wake_for_day(wake_date, shift_dates, cal):
+    """An alarm set by hand wins, then the shift alarm. Days off, school days
+    included, have no fixed wake unless one was set by hand."""
+    own = DAY_ALARMS.get(str(wake_date))
+    if own is not None:
+        return datetime.combine(wake_date, time(own // 60, own % 60), tzinfo=TZ), OWN, True
+    alarm, reason = shift_alarm(wake_date, shift_dates)
+    return (alarm, reason, True) if alarm else (None, "flexible", False)
 
 
 def late_alarm(wake_dt, wake_date):
@@ -151,7 +157,7 @@ def normal_sleep(now_d, rows, sync_iso, series, shift_dates, cal, wake_date):
     if late_alarm(alarm, wake_date):
         return finish_late(entry, target, alarm, reason, bt["need_h"])
     wake = bt["wake_dt"] if bt["fixed"] else bt["wake_est"]
-    if not bt["fixed"] and wake and wake < target + timedelta(hours=1):
+    if not bt["fixed"]:  # bedtime may have been moved later than the estimate assumed
         cap = datetime.combine(wake_date, time(11, 0), tzinfo=TZ)
         wake = min(target + timedelta(hours=bt["need_h"], minutes=ps.FALL_ASLEEP_MIN), cap)
     return finish(entry, target, wake, bt["fixed"], bt["need_h"])
@@ -182,17 +188,31 @@ def post_night_sleep(now, rows, shift_dates, cal, wake_date):
         entry.update({"bedtime": iso(target), "error": "no sleep-need data"})
         return entry
     est = target + timedelta(hours=need_h, minutes=ps.FALL_ASLEEP_MIN)
-    fixed_wake = None
-    for st2, en2, s2 in spans(shift_dates):
-        cand = st2 - timedelta(minutes=lead_for(wake_date))
-        if st2.date() == wake_date and cand > target and (fixed_wake is None or cand < fixed_wake[0]):
-            fixed_wake = (cand, f"shift {ps.fmt_t(st2)}")
+    alarm, reason, _ = wake_for_day(wake_date, shift_dates, cal)
+    fixed_wake = (alarm, reason) if alarm and alarm > target else None
     if fixed_wake and fixed_wake[0] <= est:
         entry["wake_reason"] = fixed_wake[1]
         return finish(entry, target, fixed_wake[0], True, need_h)
     if fixed_wake:  # another shift tonight: sleep ends by itself, alarm is the backstop
         return finish_late(entry, target, fixed_wake[0], fixed_wake[1], need_h)
     return finish(entry, target, est, False, need_h)
+
+
+def with_alarm(entry, wake_date, shift_dates, cal, error=None):
+    """The alarm never depends on Garmin data: if the sleep math had nothing to work
+    with or failed, the day still carries its alarm. Also adds what the app needs to
+    move an alarm by itself when it can't reach this server."""
+    if entry is None:
+        entry = {"wake_date": str(wake_date), "kind": "normal", "bedtime": None, "changes": [],
+                 "wake_reason": "flexible", "error": error or "bedtime could not be calculated"}
+    alarm, reason, fixed = wake_for_day(wake_date, shift_dates, cal)
+    if fixed and (not entry.get("wake") or entry["wake_reason"] != reason):
+        entry.pop("sleep_end", None)
+        entry.update({"wake": iso(alarm), "wake_kind": "fixed", "wake_reason": reason})
+    sh, sh_reason = shift_alarm(wake_date, shift_dates)
+    entry.update({"shift_alarm": iso(sh), "shift_reason": sh_reason, "lead_min": lead_for(wake_date),
+                  "school_day": bool(ps.school_day(wake_date, cal))})
+    return entry
 
 
 def roster_spans(roster, d):
@@ -321,6 +341,7 @@ def recovery(now, rows):
 def build(now, cache_file=None, bb_file=None):
     plan = {"schema": SCHEMA, "generated": iso(now), "tz": "America/New_York",
             "wake_lead_min": WAKE_LEAD_MIN, "lead_overrides": dict(sorted(LEAD_OVERRIDES.items())),
+            "day_alarms": dict(sorted(DAY_ALARMS.items())),
             "errors": [], "sleeps": [], "naps": [], "preshift": [], "shifts": []}
     try:
         shift_dates = ps.all_v_shift_dates()
@@ -364,19 +385,22 @@ def build(now, cache_file=None, bb_file=None):
     today = now.date()
     alarm, _, _ = wake_for_day(today, shift_dates, cal)
     if d0 > today and alarm and alarm > now:
+        e, err = None, None
         try:
             if ps.overnight_before(today, shift_dates):
                 e = post_night_sleep(now, rows, shift_dates, cal, today)
             else:
                 prev = datetime.combine(today - timedelta(days=1), time(16, 0), tzinfo=TZ)
                 e = normal_sleep(calc_now(prev, shift_dates), rows, sync_iso, {}, shift_dates, cal, today)
-            if e:
-                e["provisional"] = False
-                plan["sleeps"].append(e)
         except Exception as ex:
-            plan["errors"].append(f"{today}: {type(ex).__name__}: {ex}")
+            err = f"{type(ex).__name__}: {ex}"
+            plan["errors"].append(f"{today}: {err}")
+        e = with_alarm(e, today, shift_dates, cal, err)
+        e["provisional"] = False
+        plan["sleeps"].append(e)
     for i in range(DAYS_AHEAD):
         wd = d0 + timedelta(days=i)
+        e, err = None, None
         try:
             if ps.overnight_before(wd, shift_dates):
                 e = post_night_sleep(now, rows, shift_dates, cal, wd)
@@ -385,11 +409,12 @@ def build(now, cache_file=None, bb_file=None):
                 now_d = calc_now(now_d, shift_dates)
                 e = normal_sleep(now_d, rows, sync_iso, series if i == 0 else {},
                                  shift_dates, cal, wd)
-            if e:
-                e["provisional"] = i > 0
-                plan["sleeps"].append(e)
         except Exception as ex:
-            plan["errors"].append(f"{wd}: {type(ex).__name__}: {ex}")
+            err = f"{type(ex).__name__}: {ex}"
+            plan["errors"].append(f"{wd}: {err}")
+        e = with_alarm(e, wd, shift_dates, cal, err)
+        e["provisional"] = i > 0
+        plan["sleeps"].append(e)
 
     plan["shifts"] = v_shifts_ahead(now, shift_dates, DAYS_AHEAD)
     plan["naps"] = naps(now, shift_dates, DAYS_AHEAD)
@@ -405,13 +430,13 @@ def build(now, cache_file=None, bb_file=None):
     return plan
 
 
-def parse_overrides(text):
+def parse_overrides(text, lo=15, hi=240):
     out = {}
     for part in (text or "").split(","):
         try:
             d, m = part.split(":")
             datetime.strptime(d, "%Y-%m-%d")
-            out[d] = max(15, min(240, int(m)))
+            out[d] = max(lo, min(hi, int(m)))
         except ValueError:
             continue
     return out
@@ -425,11 +450,13 @@ def main():
     ap.add_argument("--bb-file", help="read Body Battery series from this file (testing)")
     ap.add_argument("--wake-lead", type=int, help="minutes to wake before a shift (default 75)")
     ap.add_argument("--lead-overrides", help="per-day leads: 2026-12-23:60,2026-12-24:120")
+    ap.add_argument("--day-alarms", help="alarms set by hand, minute of day: 2026-12-23:420")
     a = ap.parse_args()
     global WAKE_LEAD_MIN
     if a.wake_lead:
         WAKE_LEAD_MIN = max(15, min(240, a.wake_lead))
     LEAD_OVERRIDES.update(parse_overrides(a.lead_overrides))
+    DAY_ALARMS.update(parse_overrides(a.day_alarms, 0, 1439))
     now = datetime.fromisoformat(a.now).replace(tzinfo=TZ) if a.now else datetime.now(TZ)
     plan = build(now, a.cache_file, a.bb_file)
     text = json.dumps(plan, indent=1)

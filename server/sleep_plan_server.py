@@ -55,27 +55,27 @@ def plan_settings():
     try:
         with open(PLAN) as f:
             j = json.load(f)
-        return j.get("wake_lead_min"), j.get("lead_overrides") or {}
+        return j.get("wake_lead_min"), j.get("lead_overrides") or {}, j.get("day_alarms") or {}
     except Exception:
-        return None, None
+        return None, None, None
 
 
-def parse_overrides(text):
+def parse_overrides(text, lo=15, hi=240):
     out = {}
     for part in (text or "").split(","):
         try:
             d, m = part.split(":")
             time.strptime(d, "%Y-%m-%d")
-            out[d] = max(15, min(240, int(m)))
+            out[d] = max(lo, min(hi, int(m)))
         except ValueError:
             continue
     return out
 
 
-def rebuild(force, lead, overrides):
+def rebuild(force, lead, overrides, alarms):
     with _lock:
-        cur_lead, cur_over = plan_settings()
-        changed = (lead is not None and cur_lead != lead) or cur_over != overrides
+        cur_lead, cur_over, cur_alarms = plan_settings()
+        changed = (lead is not None and cur_lead != lead) or cur_over != overrides or cur_alarms != alarms
         if not changed:
             if not force and age_s() < MAX_AGE_S:
                 return None
@@ -85,6 +85,8 @@ def rebuild(force, lead, overrides):
         cmd = [sys.executable, EXPORTER] + (["--wake-lead", str(lead)] if lead else [])
         if overrides:
             cmd += ["--lead-overrides", ",".join(f"{d}:{m}" for d, m in sorted(overrides.items()))]
+        if alarms:
+            cmd += ["--day-alarms", ",".join(f"{d}:{m}" for d, m in sorted(alarms.items()))]
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
         return None if r.returncode == 0 else (r.stderr or r.stdout)[-400:]
 
@@ -120,7 +122,8 @@ class H(BaseHTTPRequestHandler):
         except ValueError:
             lead = None
         overrides = parse_overrides(q.get("lead_over", [""])[0])
-        err = rebuild(fresh, lead, overrides)
+        alarms = parse_overrides(q.get("day_alarms", [""])[0], 0, 1439)
+        err = rebuild(fresh, lead, overrides, alarms)
         if not os.path.exists(PLAN):
             return self.send(503, "plan not built: " + (err or "unknown"))
         with open(PLAN, "rb") as f:

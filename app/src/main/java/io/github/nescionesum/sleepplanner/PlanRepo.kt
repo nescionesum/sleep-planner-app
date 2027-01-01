@@ -10,7 +10,9 @@ object PlanRepo {
 
     fun cached(ctx: Context): Plan? = runCatching {
         val f = file(ctx)
-        if (f.exists()) Plan.parse(f.readText()) else null
+        if (!f.exists()) return@runCatching null
+        val prefs = Prefs(ctx)
+        Plan.parse(f.readText()).let { p -> p.copy(sleeps = p.sleeps.map { it.withChoices(prefs) }) }
     }.getOrNull()
 
     /** Fetch from the Hermes host, cache, reschedule. Returns error text or null. */
@@ -19,8 +21,10 @@ object PlanRepo {
         val err = try {
             prefs.pruneDays(java.time.LocalDate.now().toString())
             val over = prefs.leadOverrides.entries.sortedBy { it.key }.joinToString(",") { "${it.key}:${it.value}" }
+            val own = prefs.dayAlarms.entries.sortedBy { it.key }.joinToString(",") { "${it.key}:${it.value}" }
             val url = URL(prefs.serverUrl + "/plan.json?wake_lead=" + prefs.wakeLeadMin +
-                (if (over.isNotEmpty()) "&lead_over=$over" else "") + if (fresh) "&fresh=1" else "")
+                (if (over.isNotEmpty()) "&lead_over=$over" else "") +
+                (if (own.isNotEmpty()) "&day_alarms=$own" else "") + if (fresh) "&fresh=1" else "")
             val c = url.openConnection() as HttpURLConnection
             c.connectTimeout = 8_000
             c.readTimeout = 180_000
@@ -34,12 +38,17 @@ object PlanRepo {
                     }
                 } else {
                     val text = c.inputStream.bufferedReader().readText()
-                    Plan.parse(text) // validate before replacing the cache
-                    val tmp = File(ctx.filesDir, "plan.json.tmp")
-                    tmp.writeText(text)
-                    tmp.renameTo(file(ctx))
-                    prefs.lastFetchMs = System.currentTimeMillis()
-                    null
+                    val got = Plan.parse(text) // validate before replacing the cache
+                    if (got.sleeps.isEmpty()) {
+                        // an empty plan would cancel every alarm
+                        "server sent an empty plan, kept the last one. " + got.errors.joinToString("; ")
+                    } else {
+                        val tmp = File(ctx.filesDir, "plan.json.tmp")
+                        tmp.writeText(text)
+                        tmp.renameTo(file(ctx))
+                        prefs.lastFetchMs = System.currentTimeMillis()
+                        null
+                    }
                 }
             } finally {
                 c.disconnect()

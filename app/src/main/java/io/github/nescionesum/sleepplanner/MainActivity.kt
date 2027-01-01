@@ -3,6 +3,7 @@ package io.github.nescionesum.sleepplanner
 import android.Manifest
 import android.app.AlarmManager
 import android.app.NotificationManager
+import android.app.TimePickerDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -150,11 +151,11 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(Unit) { while (true) { delay(30_000); now = Instant.now() } }
         val onDayChange: (Boolean) -> Unit = { leadChanged ->
             tick++
+            // the alarm moves right away; the server is only needed for the new bedtime
+            plan = PlanRepo.cached(this@MainActivity)
+            plan?.let { Scheduler.reschedule(this@MainActivity, it) }
+            runCatching { ShiftWidget.updateAll(this@MainActivity) }
             if (leadChanged) refresh(false)
-            else {
-                PlanRepo.cached(this@MainActivity)?.let { Scheduler.reschedule(this@MainActivity, it) }
-                runCatching { ShiftWidget.updateAll(this@MainActivity) }
-            }
         }
 
         Column(
@@ -208,6 +209,10 @@ class MainActivity : ComponentActivity() {
                 Column {
                     Kicker("NEXT SLEEP")
                     Text(s?.error ?: "No bedtime in the plan", fontSize = 20.sp)
+                    if (s != null) {
+                        Text(wakeDay(s), color = Color(0xFFB9C3D6), fontSize = 14.sp)
+                        DayControls(s, tick, onDayChange)
+                    }
                 }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -258,6 +263,10 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    private fun wakeDay(s: Sleep): String = runCatching {
+        LocalDate.parse(s.wakeDate).format(DateTimeFormatter.ofPattern("EEEE, MMM d"))
+    }.getOrDefault(s.wakeDate)
 
     @Composable
     private fun TimelineView(p: Plan, now: Instant) {
@@ -423,7 +432,9 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun WeekCard(p: Plan, next: Sleep?, now: Instant, tick: Int, onDayChange: (Boolean) -> Unit) {
-        val rows = p.sleeps.filter { it !== next && (it.bedtime ?: now).isAfter(now) }
+        val rows = p.sleeps.filter {
+            it !== next && (it.bedtime?.isAfter(now) ?: (it.wakeDate > LocalDate.now().toString()))
+        }
         if (rows.isEmpty()) return
         val zone = ZoneId.systemDefault()
         var open by remember { mutableStateOf<String?>(null) }
@@ -434,7 +445,7 @@ class MainActivity : ComponentActivity() {
                 val wd = runCatching { LocalDate.parse(s.wakeDate) }.getOrNull()
                 val shift = p.shifts.firstOrNull { it.start.atZone(zone).toLocalDate() == wd }
                 val alarm = tick >= 0 && Scheduler.alarmFor(pr, s)
-                val custom = s.wakeDate in pr.leadOverrides || s.wakeDate in pr.noAlarmDates ||
+                val custom = s.wakeDate in pr.leadOverrides || s.wakeDate in pr.dayAlarms || s.wakeDate in pr.noAlarmDates ||
                     s.wakeDate in pr.forceAlarmDates
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
                     .clickable { open = if (open == s.wakeDate) null else s.wakeDate }
@@ -444,12 +455,13 @@ class MainActivity : ComponentActivity() {
                         Text(wd?.format(DateTimeFormatter.ofPattern("MMM d")) ?: "", color = Dim, fontSize = 11.sp)
                     }
                     Column(Modifier.weight(1f)) {
-                        Text("${Fmt.time(s.bedtime)}  to  " +
+                        if (s.bedtime == null) Text("No bedtime yet", fontSize = 15.sp)
+                        else Text("${Fmt.time(s.bedtime)}  to  " +
                             (if (s.sleepEnd == null && s.wakeKind == "fixed") "" else "~") + Fmt.time(s.sleepEnd ?: s.wake),
                             fontSize = 15.sp)
-                        Text(Fmt.dur(s.expectedH) + (if (s.under6) " · under 6h" else "") +
+                        Text((if (s.bedtime == null) "no sleep data" else Fmt.dur(s.expectedH)) + (if (s.under6) " · under 6h" else "") +
                             (if (!alarm) " · no alarm"
-                                else if (s.sleepEnd != null) " · alarm ${Fmt.time(s.wake)}" else " · alarm") + (if (custom) " · custom" else ""),
+                                else " · alarm ${Fmt.time(s.wake)}") + (if (custom) " · custom" else ""),
                             color = if (s.under6) Warn else Dim, fontSize = 12.sp)
                     }
                     if (shift != null) Chip(shift.label, if (shift.night) NightC else ShiftC)
@@ -480,51 +492,90 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Alarm for one day: a shift day follows the shift, a day off is silent until a time is set. */
     @Composable
     private fun DayControls(s: Sleep, tick: Int, onChange: (Boolean) -> Unit) {
         val pr = Prefs(this@MainActivity)
-        val default = pr.wakeLeadMin
-        val override = if (tick >= 0) pr.leadOverrides[s.wakeDate] else null
-        val lead = override ?: default
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (s.wakeReason.startsWith("shift")) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Alarm before shift", fontSize = 14.sp)
-                        Text(if (override != null) "this day only · default $default min" else "default",
-                            color = Dim, fontSize = 11.sp)
-                    }
-                    Pill("−5") { pr.setLeadOverride(s.wakeDate, (lead - 5).coerceAtLeast(15)); onChange(true) }
-                    Text("$lead min", fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 10.dp))
-                    Pill("+5") { pr.setLeadOverride(s.wakeDate, (lead + 5).coerceAtMost(240)); onChange(true) }
-                }
-                if (override != null) Pill("Reset to default") { pr.setLeadOverride(s.wakeDate, null); onChange(true) }
-            }
-            val auto = Scheduler.autoAlarm(pr, s)
-            val on = tick >= 0 && Scheduler.alarmFor(pr, s)
+        val d = s.wakeDate
+        val own = if (tick >= 0) pr.dayAlarms[d] else null
+        val override = if (tick >= 0) pr.leadOverrides[d] else null
+        val shiftDay = s.shiftAlarm != null
+        val on = tick >= 0 && Scheduler.alarmFor(pr, s)
+        fun setOwn(m: Int) {
+            pr.noAlarmDates = pr.noAlarmDates - d
+            pr.setDayAlarm(d, m)
+            onChange(true)
+        }
+        // starting point for a day off: 7:00 on school days, else the expected wake
+        val est = s.wake?.takeIf { !s.schoolDay }?.atZone(ZoneId.systemDefault())?.let { it.hour * 60 + it.minute }
+        val start = own ?: if (shiftDay) s.shiftAlarm!!.atZone(ZoneId.systemDefault()).let { it.hour * 60 + it.minute }
+            else est?.let { it / 5 * 5 } ?: (7 * 60)
+        fun pick() = TimePickerDialog(this@MainActivity, { _, h, m -> setOwn(h * 60 + m) },
+            start / 60, start % 60, android.text.format.DateFormat.is24HourFormat(this@MainActivity)).show()
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("Alarm ${Fmt.time(s.wake)}", fontSize = 14.sp)
+                    Text(if (on) "Alarm ${Fmt.time(s.wake)}" else "No alarm", fontSize = 14.sp)
                     val note = when {
                         !pr.alarmOn -> "alarms are off in Settings"
-                        s.wake == null -> "no wake time"
-                        s.wakeDate in pr.noAlarmDates -> "turned off for this day"
-                        s.wakeDate in pr.forceAlarmDates -> "turned on for this day"
-                        auto -> "automatic"
-                        else -> "none by default (day off)"
+                        d in pr.noAlarmDates -> "turned off for this day"
+                        own != null && shiftDay -> "your time, instead of ${Fmt.time(s.shiftAlarm)}"
+                        own != null -> "your time"
+                        shiftDay -> "automatic, before your shift"
+                        on -> "at your expected wake time"
+                        else -> "day off, turn on to set one"
                     }
                     Text(note, color = Dim, fontSize = 11.sp)
                 }
-                Switch(checked = on, enabled = pr.alarmOn && s.wake != null, onCheckedChange = { want ->
-                    val d = s.wakeDate
+                Switch(checked = on, enabled = pr.alarmOn, onCheckedChange = { want ->
                     pr.noAlarmDates = pr.noAlarmDates - d
                     pr.forceAlarmDates = pr.forceAlarmDates - d
-                    if (want && !auto) pr.forceAlarmDates = pr.forceAlarmDates + d
-                    if (!want && auto) pr.noAlarmDates = pr.noAlarmDates + d
-                    onChange(false)
+                    val auto = Scheduler.autoAlarm(pr, s)
+                    when {
+                        want && !shiftDay && !auto -> setOwn(start)
+                        want -> onChange(false)
+                        else -> {
+                            if (!shiftDay) pr.setDayAlarm(d, null)
+                            if (auto) pr.noAlarmDates = pr.noAlarmDates + d
+                            onChange(!shiftDay)
+                        }
+                    }
                 }, colors = SwitchDefaults.colors(checkedTrackColor = SleepC, checkedThumbColor = Color(0xFF0E1530)))
             }
+            if (on && own != null) Stepper("Alarm time", "", Fmt.time(s.wake)) { setOwn(own + it) }
+            else if (on && shiftDay) {
+                val lead = override ?: pr.wakeLeadMin
+                Stepper("Alarm before shift",
+                    if (override != null) "this day only · default ${pr.wakeLeadMin} min" else "default", "$lead min") {
+                    pr.setLeadOverride(d, (lead + it).coerceIn(15, 240)); onChange(true)
+                }
+            }
+            if (on) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Pill("Pick a time") { pick() }
+                if (shiftDay && (own != null || override != null)) Pill("Reset to default") {
+                    pr.setDayAlarm(d, null); pr.setLeadOverride(d, null); onChange(true)
+                }
+            }
+            val shiftStart = s.shiftAlarm?.plusSeconds((s.leadMin ?: 0) * 60L)
+            if (on && shiftStart != null && s.wake?.isBefore(shiftStart) == false)
+                Text("This alarm is after your shift starts", color = Warn, fontSize = 12.sp)
+            if (s.bedtimePending && s.bedtime != null)
+                Text("Alarm saved. Bedtime updates once the server is reached.", color = Dim, fontSize = 11.sp)
+        }
+    }
+
+    @Composable
+    private fun Stepper(label: String, sub: String, value: String, step: (Int) -> Unit) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(label, fontSize = 14.sp)
+                if (sub.isNotEmpty()) Text(sub, color = Dim, fontSize = 11.sp)
+            }
+            Pill("−5") { step(-5) }
+            Text(value, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(horizontal = 10.dp))
+            Pill("+5") { step(5) }
         }
     }
 
@@ -626,12 +677,12 @@ class MainActivity : ComponentActivity() {
             Panel {
                 Kicker("WAKE ALARM")
                 ToggleRow("Wake alarm", "Rings through Do Not Disturb", pr.alarmOn) { pr.alarmOn = it }
-                ToggleRow("Days with no fixed wake", "Days off and recovery days", pr.alarmFlexible) { pr.alarmFlexible = it }
-                ToggleRow("Weekends: only for shifts", "No automatic weekend alarm unless you work", pr.weekendShiftOnly) {
+                ToggleRow("Automatic alarm on days off", "At your expected wake time", pr.alarmFlexible) { pr.alarmFlexible = it }
+                ToggleRow("Not on weekends", "Weekend alarms only for shifts or if you set one", pr.weekendShiftOnly) {
                     pr.weekendShiftOnly = it
                 }
                 NumberField("Alarm before a shift, minutes (15 to 240)", wakeLead) { wakeLead = it }
-                Text("Default for every shift. Change single days from the main screen. The 7:00 AM school alarm applies only on days without a shift.",
+                Text("Default for every shift. To change one day or set an alarm on a day off, tap the day on the main screen.",
                     color = Dim, fontSize = 12.sp)
                 NumberField("Snooze, minutes", snooze) { snooze = it }
                 Spacer(Modifier.height(6.dp))

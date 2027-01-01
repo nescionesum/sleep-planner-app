@@ -25,7 +25,31 @@ data class Sleep(
     val error: String?,
     /** Evening and night shifts: when sleep should end by itself. [wake] is then the later alarm. */
     val sleepEnd: Instant? = null,
-)
+    /** Shift start minus [leadMin], whatever [wake] is. Null on days off. */
+    val shiftAlarm: Instant? = null,
+    val shiftReason: String = "",
+    val leadMin: Int? = null,
+    val schoolDay: Boolean = false,
+    /** The alarm was changed on the phone and the bedtime does not reflect it yet. */
+    val bedtimePending: Boolean = false,
+) {
+    /** Apply this phone's alarm choices, so they work even when the server can't be reached. */
+    fun withChoices(p: Prefs): Sleep {
+        val own = p.dayAlarms[wakeDate]
+        val lead = p.leadOverrides[wakeDate] ?: p.wakeLeadMin
+        val shift = shiftAlarm?.plusSeconds(((leadMin ?: lead) - lead) * 60L)
+        val target = if (own != null) Prefs.at(wakeDate, own) else shift
+        if (target == null) return if (wakeReason != OWN) this
+            else copy(wakeKind = "estimated", wakeReason = "flexible", shiftAlarm = shift, bedtimePending = true)
+        val reason = if (own != null) OWN else shiftReason
+        if (target == wake) return copy(wakeKind = "fixed", wakeReason = reason, shiftAlarm = shift, leadMin = lead)
+        val end = (sleepEnd ?: wake)?.takeIf { it.isBefore(target) }
+        return copy(wake = target, wakeKind = "fixed", wakeReason = reason, sleepEnd = end,
+            shiftAlarm = shift, leadMin = lead, bedtimePending = true)
+    }
+
+    companion object { const val OWN = "your alarm" }
+}
 
 data class Coworker(val name: String, val label: String, val site: String,
                     val start: Instant, val end: Instant, val overlapMin: Int, val self: Boolean = false)
@@ -92,6 +116,10 @@ data class Plan(
                         noSleepPossible = it.optBoolean("no_sleep_possible"),
                         error = it.str("error"),
                         sleepEnd = it.time("sleep_end"),
+                        shiftAlarm = it.time("shift_alarm"),
+                        shiftReason = it.str("shift_reason") ?: "",
+                        leadMin = it.dbl("lead_min")?.toInt(),
+                        schoolDay = it.optBoolean("school_day"),
                     )
                 },
                 shifts = o.objects("shifts").mapNotNull {

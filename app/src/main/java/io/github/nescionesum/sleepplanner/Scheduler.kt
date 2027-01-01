@@ -26,19 +26,18 @@ object Scheduler {
     fun alarmFor(p: Prefs, s: Sleep): Boolean {
         if (!p.alarmOn || s.wake == null) return false
         if (s.wakeDate in p.noAlarmDates) return false
-        if (s.wakeDate in p.forceAlarmDates) return true
+        if (s.wakeDate in p.dayAlarms || s.wakeDate in p.forceAlarmDates) return true
         return autoAlarm(p, s)
     }
 
     /** What the rules give before any per-day switch. */
     fun autoAlarm(p: Prefs, s: Sleep): Boolean {
         if (s.wake == null) return false
-        val shiftWake = s.wakeReason.startsWith("shift")
+        if (s.shiftAlarm != null || s.wakeReason.startsWith("shift")) return true
         val weekend = runCatching {
             LocalDate.parse(s.wakeDate).dayOfWeek.value >= 6
         }.getOrDefault(false)
-        if (weekend && p.weekendShiftOnly && !shiftWake) return false
-        return s.wakeKind == "fixed" || p.alarmFlexible
+        return p.alarmFlexible && !(weekend && p.weekendShiftOnly)
     }
 
     private const val DRIFT_MS = 30 * 60_000L
@@ -50,16 +49,18 @@ object Scheduler {
         val horizon = now.plusSeconds(HORIZON_DAYS * 86400)
 
         for (s in plan.sleeps) {
-            val bed = s.bedtime ?: continue
             val wakeTxt = s.wake?.let {
                 (if (s.sleepEnd != null) "Up by " else if (s.wakeKind == "fixed") "Wake " else "Wake ~") + Fmt.time(it) +
                     (if (s.wakeReason.isNotBlank()) " (${s.wakeReason})" else "")
             } ?: ""
 
             if (s.wake != null && alarmFor(p, s)) {
-                out += Event("wake|${s.wakeDate}", s.wake, true, "Wake up",
+                // the time is part of a fixed alarm's id, so one moved later still rings
+                val id = "wake|${s.wakeDate}" + if (s.wakeKind == "fixed") "|${s.wake.epochSecond / 60}" else ""
+                out += Event(id, s.wake, true, "Wake up",
                     s.wakeReason.ifBlank { "Planned wake" }, App.CH_ALARM)
             }
+            val bed = s.bedtime ?: continue
             if (p.notifyCaffeine && s.caffeineCutoff != null) {
                 out += Event("caf|${s.wakeDate}", s.caffeineCutoff, false, "Caffeine cutoff",
                     "No more caffeine from now. Bedtime ${Fmt.time(bed)}.")

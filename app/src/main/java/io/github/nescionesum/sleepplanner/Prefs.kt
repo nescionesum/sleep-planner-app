@@ -50,6 +50,18 @@ class Prefs(ctx: Context) {
         leadOverrides = m
     }
 
+    /** Per wake date: alarm time set by hand, as minute of the day. */
+    var dayAlarms: Map<String, Int>
+        get() = (p.getString("day_alarms", "") ?: "").split(",").mapNotNull {
+            val kv = it.split(":"); if (kv.size == 2) kv[1].toIntOrNull()?.let { m -> kv[0] to m } else null
+        }.toMap()
+        set(v) = p.edit().putString("day_alarms", v.entries.joinToString(",") { "${it.key}:${it.value}" }).apply()
+
+    fun setDayAlarm(date: String, minuteOfDay: Int?) {
+        dayAlarms = if (minuteOfDay == null) dayAlarms - date
+            else dayAlarms + (date to minuteOfDay.coerceIn(0, 1439))
+    }
+
     /** Wake dates with the alarm turned off, or forced on, by hand. */
     var noAlarmDates: Set<String>
         get() = p.getStringSet("no_alarm", emptySet()) ?: emptySet()
@@ -63,6 +75,7 @@ class Prefs(ctx: Context) {
     /** Drop per-day settings for dates already past. */
     fun pruneDays(today: String) {
         leadOverrides = leadOverrides.filterKeys { it >= today }
+        dayAlarms = dayAlarms.filterKeys { it >= today }
         noAlarmDates = noAlarmDates.filter { it >= today }.toSet()
         forceAlarmDates = forceAlarmDates.filter { it >= today }.toSet()
     }
@@ -90,6 +103,10 @@ class Prefs(ctx: Context) {
     private fun flag(key: String, def: Boolean) = BoolPref(p, key, def)
 
     companion object {
+        fun at(date: String, minuteOfDay: Int): java.time.Instant? = runCatching {
+            java.time.LocalDate.parse(date).atTime(minuteOfDay / 60, minuteOfDay % 60)
+                .atZone(java.time.ZoneId.systemDefault()).toInstant()
+        }.getOrNull()
         const val DEFAULT_URL = "http://192.168.211.79:8010"
     }
 }
